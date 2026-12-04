@@ -1,0 +1,40 @@
+# Build release binaries with: goreleaser release --clean
+# (runs automatically from .github/workflows/release.yml on a v* tag)
+version: 2
+
+builds:
+  - main: ./cmd/prscout
+    binary: prscout
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags: ["-s -w -X main.version={{.Version}}"]
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^chore:"]
+
+# Homebrew: publishes a cask to github.com/tylerlangties/homebrew-tap, so
+# people can `brew install tylerlangties/tap/prscout`. Skipped until the
+# HOMEBREW_TAP_TOKEN secret exists (see the README's Releasing section).
+homebrew_casks:
+  - name: prscout
+    binaries: [prscout]
+    repository:
+      owner: tylerlangties
+      name: homebrew-tap
+      token: '{{ envOrDefault "HOMEBREW_TAP_TOKEN" "" }}'
+    skip_upload: '{{ if isEnvSet "HOMEBREW_TAP_TOKEN" }}false{{ else }}true{{ end }}'
+    homepage: https://github.com/tylerlangties/pr-scout
+    description: LLM code review that runs before you push
+    license: MIT

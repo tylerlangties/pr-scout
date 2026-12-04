@@ -1,0 +1,4 @@
+/prscout
+/dist/
+*.test
+coverage.out

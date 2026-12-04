@@ -1,0 +1,10 @@
+# For teams using the pre-commit framework (https://pre-commit.com).
+- id: prscout
+  name: pr-scout review
+  description: LLM code review of the commits being pushed
+  entry: prscout hook pre-push
+  language: golang
+  stages: [pre-push]
+  pass_filenames: false
+  always_run: true
+  require_serial: true
