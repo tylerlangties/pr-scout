@@ -27,8 +27,8 @@ func setup(t *testing.T, result string) (repo string) {
 	script := `#!/bin/sh
 cat > "` + dir + `/prompt.txt"
 case "$*" in
-  *acceptEdits*) echo "// fixed" >> a.go; echo '{"is_error":false,"result":"1. fixed: added guard"}' ;;
-  *) echo '{"is_error":false,"structured_output":` + result + `}' ;;
+  *acceptEdits*) echo "// fixed" >> a.go; printf '%s\n' '{"is_error":false,"result":"1. fixed: added guard"}' ;;
+  *) printf '%s\n' '{"is_error":false,"structured_output":` + result + `}' ;;
 esac
 `
 	os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755)

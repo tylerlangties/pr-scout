@@ -93,7 +93,7 @@ func TestClaudeCode(t *testing.T) {
 	script := `#!/bin/sh
 case "$*" in *--json-schema*--tools*) ;; *) echo "missing flags: $*" >&2; exit 3;; esac
 cat > /dev/null
-echo '{"type":"result","is_error":false,"result":"","structured_output":` + reviewJSON + `}'
+printf '%s\n' '{"type":"result","is_error":false,"result":"","structured_output":` + reviewJSON + `}'
 `
 	bin := filepath.Join(dir, "claude")
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
@@ -107,7 +107,7 @@ echo '{"type":"result","is_error":false,"result":"","structured_output":` + revi
 		t.Errorf("unexpected result %+v", r)
 	}
 
-	errScript := "#!/bin/sh\ncat >/dev/null\necho '{\"is_error\":true,\"subtype\":\"error_during_execution\",\"result\":\"not logged in\"}'\n"
+	errScript := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"is_error\":true,\"subtype\":\"error_during_execution\",\"result\":\"not logged in\"}'\n"
 	os.WriteFile(bin, []byte(errScript), 0o755)
 	if _, err := (&ClaudeCode{Binary: bin, Dir: dir}).Review(context.Background(), testReq); err == nil || !strings.Contains(err.Error(), "not logged in") {
 		t.Errorf("want CLI error surfaced, got %v", err)
