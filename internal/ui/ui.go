@@ -183,8 +183,12 @@ func (u *UI) Report(r *review.Result, elapsed time.Duration) {
 	if r.Summary != "" {
 		fmt.Fprintf(u.w, "\n  %s\n", r.Summary)
 	}
+	stats := elapsed.Round(time.Second).String()
+	if us := r.Usage.String(); us != "" {
+		stats += " · " + us
+	}
 	if len(r.Findings) == 0 {
-		fmt.Fprintf(u.w, "\n  %s %s\n\n", u.style("✔ No issues found", green, bold), u.style(fmt.Sprintf("(%s)", elapsed.Round(time.Second)), dim))
+		fmt.Fprintf(u.w, "\n  %s %s\n\n", u.style("✔ No issues found", green, bold), u.style("("+stats+")", dim))
 		return
 	}
 	fmt.Fprintln(u.w)
@@ -218,7 +222,7 @@ func (u *UI) Report(r *review.Result, elapsed time.Duration) {
 	}
 	fmt.Fprintf(u.w, "  %d high · %d medium · %d low  %s\n",
 		counts[review.High], counts[review.Medium], counts[review.Low],
-		u.style(fmt.Sprintf("(%s)", elapsed.Round(time.Second)), dim))
+		u.style("("+stats+")", dim))
 }
 
 func (u *UI) badge(s review.Severity) string {

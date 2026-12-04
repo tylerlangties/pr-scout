@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -55,6 +56,52 @@ type Result struct {
 	Findings []Finding `json:"findings"`
 	// PR is filled only when a description was requested.
 	PR *PR `json:"pr,omitempty"`
+	// Usage is what the review cost, when the provider reports it.
+	Usage *Usage `json:"usage,omitempty"`
+}
+
+// Usage describes what one model call consumed.
+type Usage struct {
+	// Model is the model that answered, which can differ from the one
+	// configured (e.g. Copilot's "auto" picks one per request).
+	Model string `json:"model,omitempty"`
+	// PremiumRequests is GitHub Copilot's request count for the call.
+	PremiumRequests float64 `json:"premium_requests,omitempty"`
+	InputTokens     int     `json:"input_tokens,omitempty"`
+	OutputTokens    int     `json:"output_tokens,omitempty"`
+}
+
+// String renders usage for the report, e.g. "gpt-6-luna · 1 premium request".
+func (u *Usage) String() string {
+	if u == nil {
+		return ""
+	}
+	var parts []string
+	if u.Model != "" {
+		parts = append(parts, u.Model)
+	}
+	if u.PremiumRequests > 0 {
+		n := strconv.FormatFloat(u.PremiumRequests, 'f', -1, 64)
+		unit := "premium requests"
+		if u.PremiumRequests == 1 {
+			unit = "premium request"
+		}
+		parts = append(parts, n+" "+unit)
+	}
+	switch {
+	case u.InputTokens > 0:
+		parts = append(parts, fmt.Sprintf("%s in / %s out tokens", compact(u.InputTokens), compact(u.OutputTokens)))
+	case u.OutputTokens > 0: // Copilot reports output tokens only
+		parts = append(parts, compact(u.OutputTokens)+" output tokens")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func compact(n int) string {
+	if n >= 1000 {
+		return strconv.FormatFloat(float64(n)/1000, 'f', 1, 64) + "k"
+	}
+	return strconv.Itoa(n)
 }
 
 // Sort orders findings worst first, then by file and line.

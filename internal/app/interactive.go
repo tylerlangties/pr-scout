@@ -13,6 +13,7 @@ import (
 
 	"github.com/tylerlangties/pr-scout/internal/dismiss"
 	"github.com/tylerlangties/pr-scout/internal/git"
+	"github.com/tylerlangties/pr-scout/internal/provider"
 	"github.com/tylerlangties/pr-scout/internal/review"
 	"github.com/tylerlangties/pr-scout/internal/secrets"
 )
@@ -26,10 +27,11 @@ func (a *App) interact(ctx context.Context, t Target, res *review.Result, store 
 			return ExitOK
 		}
 
-		canFix := a.canFix(ctx, t) == nil
+		fx, fixErr := a.canFix(ctx, t)
+		canFix := fixErr == nil
 		var opts []string
 		if canFix {
-			opts = append(opts, "[f]ix with Claude")
+			opts = append(opts, "[f]ix with "+fx.label)
 		}
 		opts = append(opts, "[d]ismiss")
 		if !a.Manual {
@@ -45,7 +47,7 @@ func (a *App) interact(ctx context.Context, t Target, res *review.Result, store 
 
 		switch {
 		case answer == "f" && canFix:
-			return a.fix(ctx, blocking)
+			return a.fix(ctx, fx, blocking)
 		case answer == "d":
 			a.dismiss(res, store, lines)
 		case answer == "p" && !a.Manual:
@@ -124,27 +126,72 @@ func parsePicks(answer string, n int) ([]int, error) {
 	return out, nil
 }
 
-// canFix checks that Claude can safely edit the files under review: the
-// claude CLI exists and the working tree is at the commit being pushed.
-func (a *App) canFix(ctx context.Context, t Target) error {
-	if _, err := exec.LookPath(claudeBinary); err != nil {
-		return errors.New("claude CLI not found")
+// fixer is an agent CLI that can edit the working tree.
+type fixer struct {
+	kind  string // "claude-code" or "copilot"
+	label string // "Claude" or "Copilot"
+	bin   string
+	model string
+}
+
+// fixerBinaries maps fixer kinds to executables; tests substitute fakes.
+var fixerBinaries = map[string]string{"claude-code": "claude", "copilot": "copilot"}
+
+// pickFixer chooses who applies fixes. With fix: auto it uses the agent
+// that did the review, else whichever agent CLI is installed.
+func (a *App) pickFixer() (*fixer, error) {
+	mode := a.Cfg.Fix
+	if mode == "off" {
+		return nil, errors.New("fixing is turned off (fix: off)")
+	}
+	var order []string
+	if mode == "" || mode == "auto" {
+		name := a.Cfg.Provider
+		if a.Provider != "" {
+			name = a.Provider
+		}
+		switch a.Cfg.Providers[name].Type {
+		case "copilot":
+			order = []string{"copilot", "claude-code"}
+		default:
+			order = []string{"claude-code", "copilot"}
+		}
+	} else {
+		order = []string{mode}
+	}
+	for _, kind := range order {
+		bin := fixerBinaries[kind]
+		if _, err := exec.LookPath(bin); err != nil {
+			continue
+		}
+		f := &fixer{kind: kind, bin: bin, label: "Claude", model: a.Cfg.Providers[kind].Model}
+		if kind == "copilot" {
+			f.label = "Copilot"
+		}
+		return f, nil
+	}
+	return nil, fmt.Errorf("no agent CLI found to apply fixes (tried %s)", strings.Join(order, ", "))
+}
+
+// canFix returns the fixer to use, if fixing is possible: an agent CLI is
+// installed and the working tree is at the commit being pushed.
+func (a *App) canFix(ctx context.Context, t Target) (*fixer, error) {
+	f, err := a.pickFixer()
+	if err != nil {
+		return nil, err
 	}
 	if t.Range.Staged {
-		return nil
+		return f, nil
 	}
 	head, err := git.Run(ctx, a.Repo, "rev-parse", "HEAD")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if head != t.Range.Head {
-		return errors.New("the pushed commit is not checked out")
+		return nil, errors.New("the pushed commit is not checked out")
 	}
-	return nil
+	return f, nil
 }
-
-// claudeBinary is a variable so tests can substitute a fake.
-var claudeBinary = "claude"
 
 const fixPrompt = `You are fixing problems a code review found in this repository. The working tree contains the code under review.
 
@@ -157,11 +204,11 @@ When done, reply with one line per finding: its number, "fixed" or "skipped", an
 Findings:
 `
 
-// fix asks Claude Code to apply fixes for findings in the working tree,
-// then stops the push so the user can review and commit them.
-func (a *App) fix(ctx context.Context, findings []review.Finding) int {
+// fix asks an agent to apply fixes for findings in the working tree, then
+// stops the push so the user can review and commit them.
+func (a *App) fix(ctx context.Context, fx *fixer, findings []review.Finding) int {
 	if dirty, _ := git.Run(ctx, a.Repo, "status", "--porcelain", "--untracked-files=no"); dirty != "" {
-		if strings.ToLower(a.UI.Ask("You have uncommitted changes; Claude's edits will mix with them. Continue? [y/N]")) != "y" {
+		if strings.ToLower(a.UI.Ask("You have uncommitted changes; "+fx.label+"'s edits will mix with them. Continue? [y/N]")) != "y" {
 			a.blockedMessage(len(findings))
 			return ExitBlocked
 		}
@@ -176,46 +223,23 @@ func (a *App) fix(ctx context.Context, findings []review.Finding) int {
 		}
 	}
 
-	args := []string{
-		"-p", "--output-format", "json",
-		"--permission-mode", "acceptEdits",
-		"--tools", "Read,Edit,Write,Grep,Glob",
-		"--no-session-persistence",
-	}
-	if pc, ok := a.Cfg.Providers["claude-code"]; ok && pc.Model != "" {
-		args = append(args, "--model", pc.Model)
-	}
 	fctx, cancel := context.WithTimeout(ctx, 2*a.Cfg.Timeout.Duration)
 	defer cancel()
-	cmd := exec.CommandContext(fctx, claudeBinary, args...)
-	cmd.Dir = a.Repo
-	cmd.Stdin = strings.NewReader(b.String())
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-
 	start := time.Now()
-	stop := a.UI.Spin("Fixing with Claude")
-	err := cmd.Run()
+	stop := a.UI.Spin("Fixing with " + fx.label)
+	summary, usage, err := a.runFixer(fctx, fx, b.String())
 	stop()
-
-	var res struct {
-		IsError bool   `json:"is_error"`
-		Result  string `json:"result"`
-	}
-	if jerr := json.Unmarshal(out.Bytes(), &res); jerr != nil || res.IsError || err != nil {
-		msg := strings.TrimSpace(res.Result)
-		if msg == "" {
-			msg = strings.TrimSpace(errb.String())
-		}
-		if msg == "" && err != nil {
-			msg = err.Error()
-		}
-		a.UI.Error("fix failed: %s", msg)
+	if err != nil {
+		a.UI.Error("fix failed: %v", err)
 		return ExitBlocked
 	}
 
-	a.UI.Success("Claude finished in %s.", time.Since(start).Round(time.Second))
-	if r := strings.TrimSpace(res.Result); r != "" {
+	done := fmt.Sprintf("%s finished in %s", fx.label, time.Since(start).Round(time.Second))
+	if us := usage.String(); us != "" {
+		done += " (" + us + ")"
+	}
+	a.UI.Success("%s.", done)
+	if r := strings.TrimSpace(summary); r != "" {
 		for _, l := range strings.Split(r, "\n") {
 			a.UI.Printf("  %s", l)
 		}
@@ -308,4 +332,49 @@ func addsIgnoreMarker(diff string) bool {
 		}
 	}
 	return false
+}
+
+// runFixer runs the fixer's CLI with edit permissions (and no shell) and
+// returns its closing summary.
+func (a *App) runFixer(ctx context.Context, fx *fixer, prompt string) (string, *review.Usage, error) {
+	if fx.kind == "copilot" {
+		args := append(provider.CopilotArgs(fx.model), "--allow-tool=write", "--deny-tool=shell")
+		run, err := provider.RunCopilot(ctx, fx.bin, a.Repo, args, prompt)
+		if err != nil {
+			return "", nil, err
+		}
+		return run.Answer, run.Usage, nil
+	}
+
+	args := []string{
+		"-p", "--output-format", "json",
+		"--permission-mode", "acceptEdits",
+		"--tools", "Read,Edit,Write,Grep,Glob",
+		"--no-session-persistence",
+	}
+	if fx.model != "" {
+		args = append(args, "--model", fx.model)
+	}
+	cmd := exec.CommandContext(ctx, fx.bin, args...)
+	cmd.Dir = a.Repo
+	cmd.Stdin = strings.NewReader(prompt)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+
+	var res struct {
+		IsError bool   `json:"is_error"`
+		Result  string `json:"result"`
+	}
+	if jerr := json.Unmarshal(out.Bytes(), &res); jerr != nil || res.IsError || err != nil {
+		msg := strings.TrimSpace(res.Result)
+		if msg == "" {
+			msg = strings.TrimSpace(errb.String())
+		}
+		if msg == "" && err != nil {
+			msg = err.Error()
+		}
+		return "", nil, errors.New(msg)
+	}
+	return res.Result, nil, nil
 }

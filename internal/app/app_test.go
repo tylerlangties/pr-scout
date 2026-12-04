@@ -32,6 +32,7 @@ case "$*" in
 esac
 `
 	os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755)
+	writeFakeCopilot(t, dir, bin, result)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CI", "")
 
@@ -324,5 +325,77 @@ func TestPRDraftHiddenWhenPushBlocked(t *testing.T) {
 	}
 	if strings.Contains(screen.String(), "Pull request draft") {
 		t.Error("PR draft shown for a blocked push")
+	}
+}
+
+// writeFakeCopilot installs a fake copilot CLI that replays a JSONL event
+// stream: the review result, or (with --allow-tool=write) an edit to a.go.
+func writeFakeCopilot(t *testing.T, dir, bin, result string) {
+	t.Helper()
+	stream := func(answer string) string {
+		msg, _ := json.Marshal(map[string]any{"type": "assistant.message", "data": map[string]any{
+			"content": answer, "phase": "final_answer", "model": "fake-model", "outputTokens": 10}})
+		return string(msg) + "\n" + `{"type":"result","exitCode":0,"usage":{"premiumRequests":1}}` + "\n"
+	}
+	os.WriteFile(filepath.Join(dir, "copilot-review.jsonl"), []byte(stream("```json\n"+result+"\n```")), 0o644)
+	os.WriteFile(filepath.Join(dir, "copilot-fix.jsonl"), []byte(stream("1. fixed: added guard")), 0o644)
+	script := `#!/bin/sh
+cat > "` + dir + `/prompt.txt"
+echo "$*" > "` + dir + `/copilot-args.txt"
+case "$*" in
+  *--allow-tool=write*) echo "// fixed by copilot" >> a.go; cat "` + dir + `/copilot-fix.jsonl" ;;
+  *) cat "` + dir + `/copilot-review.jsonl" ;;
+esac
+`
+	os.WriteFile(filepath.Join(bin, "copilot"), []byte(script), 0o755)
+}
+
+func TestCopilotReviewAndFix(t *testing.T) {
+	repo := setup(t, twoFindings)
+	var screen bytes.Buffer
+	a := newApp(t, repo, func(c *config.Config) { c.Provider = "copilot"; c.FailOn = "high" })
+	a.Manual = false
+	a.UI = ui.NewWith(&screen, strings.NewReader("f\n"))
+	tgt, _ := a.ManualTarget(context.Background(), "main", "", false, false)
+	if code := a.Review(context.Background(), tgt); code != ExitBlocked {
+		t.Fatalf("exit %d, screen:\n%s", code, screen.String())
+	}
+	out := screen.String()
+	for _, want := range []string{"· copilot", "fake-model · 1 premium request", "[f]ix with Copilot", "Copilot finished", "1. fixed: added guard"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("screen missing %q:\n%s", want, out)
+		}
+	}
+	data, _ := os.ReadFile(filepath.Join(repo, "a.go"))
+	if !strings.Contains(string(data), "fixed by copilot") {
+		t.Error("copilot fix did not edit the working tree")
+	}
+	args, _ := os.ReadFile(filepath.Join(filepath.Dir(repo), "copilot-args.txt"))
+	if !strings.Contains(string(args), "--deny-tool=shell") {
+		t.Errorf("fix run must deny shell: %s", args)
+	}
+	if p := lastPrompt(t, repo); !strings.Contains(p, "a.go:3 bad") {
+		t.Errorf("fix prompt missing finding")
+	}
+}
+
+func TestPickFixer(t *testing.T) {
+	setup(t, noFindings) // puts fake claude and copilot on PATH
+	cases := []struct{ provider, fix, want string }{
+		{"claude-code", "auto", "claude-code"},
+		{"copilot", "auto", "copilot"},
+		{"ollama", "auto", "claude-code"},
+		{"claude-code", "copilot", "copilot"},
+	}
+	for _, c := range cases {
+		a := newApp(t, "", func(cfg *config.Config) { cfg.Provider, cfg.Fix = c.provider, c.fix })
+		f, err := a.pickFixer()
+		if err != nil || f.kind != c.want {
+			t.Errorf("provider=%s fix=%s: got %+v %v, want %s", c.provider, c.fix, f, err, c.want)
+		}
+	}
+	a := newApp(t, "", func(cfg *config.Config) { cfg.Fix = "off" })
+	if _, err := a.pickFixer(); err == nil {
+		t.Error("fix: off should disable fixing")
 	}
 }

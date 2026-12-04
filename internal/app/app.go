@@ -75,9 +75,10 @@ type Outcome struct {
 	Blocking  int              `json:"blocking"`
 	// Hidden counts model findings dropped because they were dismissed
 	// before or sit on a line marked prscout:ignore.
-	Hidden int        `json:"hidden"`
-	PR     *review.PR `json:"pr,omitempty"`
-	Error  string     `json:"error,omitempty"`
+	Hidden int           `json:"hidden"`
+	PR     *review.PR    `json:"pr,omitempty"`
+	Usage  *review.Usage `json:"usage,omitempty"`
+	Error  string        `json:"error,omitempty"`
 }
 
 // Review reviews t and returns an exit code.
@@ -227,7 +228,7 @@ func (a *App) review(ctx context.Context, t Target, out *Outcome) int {
 	res.Findings = append(secretFindings, res.Findings...)
 	res.Sort()
 
-	out.Summary, out.Findings, out.PR = res.Summary, res.Findings, res.PR
+	out.Summary, out.Findings, out.PR, out.Usage = res.Summary, res.Findings, res.PR, res.Usage
 	blocking := a.blocking(res.Findings)
 	out.Blocking = len(blocking)
 	switch {

@@ -40,6 +40,24 @@ type cliResult struct {
 	Subtype          string          `json:"subtype"`
 	Result           string          `json:"result"`
 	StructuredOutput json.RawMessage `json:"structured_output"`
+	Usage            struct {
+		InputTokens         int `json:"input_tokens"`
+		CacheCreationTokens int `json:"cache_creation_input_tokens"`
+		CacheReadTokens     int `json:"cache_read_input_tokens"`
+		OutputTokens        int `json:"output_tokens"`
+	} `json:"usage"`
+	ModelUsage map[string]json.RawMessage `json:"modelUsage"`
+}
+
+func (r *cliResult) usage() *review.Usage {
+	u := &review.Usage{
+		InputTokens:  r.Usage.InputTokens + r.Usage.CacheCreationTokens + r.Usage.CacheReadTokens,
+		OutputTokens: r.Usage.OutputTokens,
+	}
+	for m := range r.ModelUsage {
+		u.Model = m // normally one model per run
+	}
+	return u
 }
 
 func (c *ClaudeCode) Review(ctx context.Context, req review.Request) (*review.Result, error) {
@@ -92,8 +110,14 @@ func (c *ClaudeCode) Review(ctx context.Context, req review.Request) (*review.Re
 	if res.IsError {
 		return nil, fmt.Errorf("claude reported an error (%s): %s", res.Subtype, res.Result)
 	}
+	text := res.Result
 	if len(res.StructuredOutput) > 0 && string(res.StructuredOutput) != "null" {
-		return review.Parse(string(res.StructuredOutput))
+		text = string(res.StructuredOutput)
 	}
-	return review.Parse(res.Result)
+	r, err := review.Parse(text)
+	if err != nil {
+		return nil, err
+	}
+	r.Usage = res.usage()
+	return r, nil
 }

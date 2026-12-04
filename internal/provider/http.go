@@ -71,6 +71,11 @@ func (a *Anthropic) Review(ctx context.Context, req review.Request) (*review.Res
 			Input json.RawMessage `json:"input"`
 		} `json:"content"`
 		StopReason string `json:"stop_reason"`
+		Model      string `json:"model"`
+		Usage      struct {
+			InputTokens  int `json:"input_tokens"`
+			OutputTokens int `json:"output_tokens"`
+		} `json:"usage"`
 	}
 	headers := map[string]string{"x-api-key": a.APIKey, "anthropic-version": "2023-06-01"}
 	if err := postJSON(ctx, strings.TrimRight(a.BaseURL, "/")+"/v1/messages", headers, body, &resp); err != nil {
@@ -78,7 +83,12 @@ func (a *Anthropic) Review(ctx context.Context, req review.Request) (*review.Res
 	}
 	for _, c := range resp.Content {
 		if c.Type == "tool_use" && c.Name == "submit_review" {
-			return review.Parse(string(c.Input))
+			r, err := review.Parse(string(c.Input))
+			if err != nil {
+				return nil, err
+			}
+			r.Usage = &review.Usage{Model: resp.Model, InputTokens: resp.Usage.InputTokens, OutputTokens: resp.Usage.OutputTokens}
+			return r, nil
 		}
 	}
 	return nil, fmt.Errorf("anthropic: no review in response (stop reason %q)", resp.StopReason)
@@ -110,6 +120,11 @@ func (o *OpenAI) Review(ctx context.Context, req review.Request) (*review.Result
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
+		Model string `json:"model"`
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
 	}
 	headers := map[string]string{}
 	if o.APIKey != "" {
@@ -130,5 +145,9 @@ func (o *OpenAI) Review(ctx context.Context, req review.Request) (*review.Result
 	if err != nil && ch.FinishReason == "length" {
 		return nil, fmt.Errorf("%s: response was cut off; raise max_tokens", o.Name)
 	}
-	return r, err
+	if err != nil {
+		return nil, err
+	}
+	r.Usage = &review.Usage{Model: resp.Model, InputTokens: resp.Usage.PromptTokens, OutputTokens: resp.Usage.CompletionTokens}
+	return r, nil
 }

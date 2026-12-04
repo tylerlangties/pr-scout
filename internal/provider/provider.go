@@ -32,6 +32,8 @@ func New(name string, p config.Provider, workDir string) (Provider, error) {
 	switch p.Type {
 	case "claude-code":
 		return &ClaudeCode{Model: p.Model, Agentic: p.Agentic, Dir: workDir}, nil
+	case "copilot":
+		return &Copilot{Model: p.Model, Agentic: p.Agentic, Dir: workDir}, nil
 	case "anthropic":
 		key, err := apiKey(name, p, true)
 		if err != nil {
@@ -59,7 +61,7 @@ func New(name string, p config.Provider, workDir string) (Provider, error) {
 		}
 		return &OpenAI{Name: name, BaseURL: p.BaseURL, APIKey: key, Model: p.Model, MaxTokens: maxTokens}, nil
 	default:
-		return nil, fmt.Errorf("provider %q: unknown type %q (use claude-code, anthropic or openai)", name, p.Type)
+		return nil, fmt.Errorf("provider %q: unknown type %q (use claude-code, copilot, anthropic or openai)", name, p.Type)
 	}
 }
 

@@ -22,7 +22,7 @@ const RepoFile = ".prscout.yml"
 
 // Provider describes one LLM backend.
 type Provider struct {
-	// Type selects the adapter: "claude-code", "anthropic" or "openai"
+	// Type selects the adapter: "claude-code", "copilot", "anthropic" or "openai"
 	// (any OpenAI-compatible API, including Ollama and LM Studio).
 	Type string `yaml:"type"`
 	// Model is the model name passed to the backend. Optional for claude-code.
@@ -72,6 +72,9 @@ type Config struct {
 	// Interactive offers fix / dismiss / push-anyway choices when a push is
 	// blocked and a terminal is available.
 	Interactive bool `yaml:"interactive"`
+	// Fix chooses the agent behind the [f]ix option: "auto" (the agent
+	// that reviewed, else any installed), "claude-code", "copilot" or "off".
+	Fix string `yaml:"fix"`
 	// PRDescription drafts a pull request title and body when a new branch
 	// is pushed, in the same model call as the review.
 	PRDescription bool `yaml:"pr_description"`
@@ -97,6 +100,7 @@ func Default() *Config {
 		Provider: "claude-code",
 		Providers: map[string]Provider{
 			"claude-code": {Type: "claude-code"},
+			"copilot":     {Type: "copilot"},
 			"anthropic":   {Type: "anthropic", Model: "claude-sonnet-5-5", APIKeyEnv: "ANTHROPIC_API_KEY"},
 			"openai":      {Type: "openai", BaseURL: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY"},
 			"ollama":      {Type: "openai", BaseURL: "http://localhost:11434/v1"},
@@ -110,6 +114,7 @@ func Default() *Config {
 		NotifyAfter:  Duration{20 * time.Second},
 		Secrets:      "block",
 		Interactive:  true,
+		Fix:          "auto",
 		Ignore: []string{
 			"**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/go.sum",
 			"**/*.min.js", "**/*.min.css", "**/*.map", "vendor/**", "**/node_modules/**",
@@ -220,6 +225,11 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("secrets must be block, warn or off, got %q", c.Secrets)
 	}
+	switch c.Fix {
+	case "auto", "claude-code", "copilot", "off":
+	default:
+		return fmt.Errorf("fix must be auto, claude-code, copilot or off, got %q", c.Fix)
+	}
 	switch c.OnError {
 	case "allow", "block":
 	default:
@@ -236,7 +246,7 @@ const Sample = `# pr-scout configuration. See https://github.com/tylerlangties/p
 # Personal settings (like which provider you use) can also go in
 # ~/.config/prscout/config.yml; this file overrides them per repository.
 
-# Which provider to use. Built in: claude-code, anthropic, openai, ollama, lmstudio.
+# Which provider to use. Built in: claude-code, copilot, anthropic, openai, ollama, lmstudio.
 # Override per push with PRSCOUT_PROVIDER=ollama git push
 provider: claude-code
 
@@ -262,6 +272,10 @@ secrets: block
 # push anyway (needs a terminal; skipped in CI and GUI clients).
 interactive: true
 
+# Who applies fixes from that menu: auto (the agent that reviewed, else any
+# installed), claude-code, copilot, or off.
+fix: auto
+
 # Draft a pull request title and description when pushing a new branch.
 # Adds a little time to the review; off by default.
 pr_description: false
@@ -282,6 +296,9 @@ pr_description: false
 #   claude-code:
 #     model: sonnet
 #     agentic: true        # let Claude read related files for context
+#   copilot:
+#     model: <model name>  # default "auto" lets Copilot pick per review;
+#                          # pin one for consistent reviews
 #   ollama:
 #     model: qwen2.5-coder:14b
 #   openai:

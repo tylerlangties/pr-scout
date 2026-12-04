@@ -26,8 +26,9 @@ $ git push -u origin feature
 ## Features
 
 - **Reviews exactly what you push.** It reads the refs git sends to the hook, so a branch you've pushed before is compared with its remote tip, and a new branch with the default branch it will be merged into, like the PR diff.
-- **Works with any model.** It uses Claude Code (your existing login, no API key), the Anthropic API, or anything that speaks the OpenAI API: OpenAI, Gemini, OpenRouter, Groq, Ollama, LM Studio, vLLM or llama.cpp.
-- **Fix it right there.** When a push is blocked you can have Claude fix the findings, dismiss false positives, or push anyway, without leaving the terminal.
+- **Works with any model.** It uses GitHub Copilot or Claude Code (your existing login, no API key), the Anthropic API, or anything that speaks the OpenAI API: OpenAI, Gemini, OpenRouter, Groq, Ollama, LM Studio, vLLM or llama.cpp.
+- **Shows what each review costs**: the model that answered, Copilot premium requests, and tokens.
+- **Fix it right there.** When a push is blocked you can have Claude or Copilot fix the findings, dismiss false positives, or push anyway, without leaving the terminal.
 - **Catches secrets before they leave your machine.** A local scan finds API keys, tokens and private keys in the lines you added, masks them before anything is sent to a model, and blocks the push.
 - **Learns your false positives.** Dismiss a finding once and it isn't raised again for the same code. A `prscout:ignore` comment silences a single line.
 - **Drafts your PR** (optional). When you push a new branch, you get a PR title and description plus a ready-to-run `gh pr create` command.
@@ -84,7 +85,7 @@ In a terminal, pr-scout asks what to do:
 ? Push blocked (2). [f]ix with Claude · [d]ismiss · [p]ush anyway · [a]bort:
 ```
 
-- **Fix with Claude:** Claude Code edits the working tree to fix the blocking findings, skipping any it judges to be wrong. It then shows what changed and stops the push so you can review the changes, commit them and push again. This needs the `claude` CLI and the pushed commit checked out. Claude is told never to add `prscout:ignore` comments, and you get a warning if a fix adds one anyway.
+- **Fix with Claude / Copilot:** the agent edits the working tree to fix the blocking findings, skipping any it judges to be wrong. It then shows what changed and stops the push so you can review the changes, commit them and push again. It uses the agent that did the review, otherwise whichever of `claude` or `copilot` is installed (set `fix` to choose), and needs the pushed commit checked out. Claude is told never to add `prscout:ignore` comments, and you get a warning if a fix adds one anyway.
 - **Dismiss:** pick findings by number. They're remembered in `.git/prscout/dismissed.json`, which is personal and never committed. A dismissed finding isn't raised again for the same file and line of code, even if the line moves. If nothing left is blocking, the push continues.
 - **Push anyway / abort:** Enter aborts.
 
@@ -125,7 +126,8 @@ gh pr create --title 'Add user email lookup to Store' --body-file .git/prscout/p
     {"severity": "high", "file": "auth.go", "line": 10, "title": "Unsynchronized map access", "detail": "…", "suggestion": "…"}
   ],
   "blocking": 1,
-  "hidden": 0
+  "hidden": 0,
+  "usage": {"model": "claude-sonnet-5-5", "input_tokens": 3120, "output_tokens": 640}
 }
 ```
 
@@ -140,6 +142,7 @@ prscout review --json | jq -r '.findings[] | select(.severity=="high") | "\(.fil
 | Name | Type | Setup |
 |---|---|---|
 | `claude-code` *(default)* | `claude-code` | Install [Claude Code](https://claude.com/claude-code) and sign in. No API key needed. |
+| `copilot` | `copilot` | Install the [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-programmatic-reference) and sign in. Uses your Copilot seat. See [GitHub Copilot](#github-copilot). |
 | `anthropic` | `anthropic` | `export ANTHROPIC_API_KEY=...` |
 | `openai` | `openai` | `export OPENAI_API_KEY=...` and set `model` |
 | `ollama` | `openai` | Run `ollama serve` and set `model` (e.g. `qwen2.5-coder:14b`) |
@@ -158,7 +161,28 @@ providers:
 
 API keys are always read from environment variables, never from config files.
 
-For `claude-code`, `agentic: true` lets Claude read other files in the repo (read-only: `Read`, `Grep`, `Glob`) to understand the change. This is slower, but it catches issues that span several files.
+For `claude-code` and `copilot`, `agentic: true` lets the agent read other files in the repo (read-only: `Read`, `Grep`, `Glob`) to understand the change. This is slower, but it catches issues that span several files.
+
+### GitHub Copilot
+
+If your team has Copilot, everyone can use pr-scout with their existing Copilot login:
+
+```sh
+npm install -g @github/copilot   # then run `copilot` once to sign in
+```
+
+```yaml
+# .prscout.yml or ~/.config/prscout/config.yml
+provider: copilot
+providers:
+  copilot:
+    model: <model name>   # optional; see below
+```
+
+- **Cost:** each review is one Copilot request, and **[f]ix with Copilot** is another. Plans on usage-based billing are charged by tokens, so a bigger diff costs more. pr-scout prints what each review used, for example `(18s · gpt-6-luna · 1 premium request · 719 output tokens)`. To save requests, review on push only (the default), keep `max_diff_bytes` modest, and extend `ignore` to cover generated files.
+- **Model:** without `model`, Copilot picks one for each request from those your plan allows, so review quality can vary from push to push. For consistent reviews, set a capable model your organization has enabled. If the model isn't available, Copilot's error is shown and the push continues (with `on_error: allow`).
+- **Safety:** reviews run with all tools turned off (`--available-tools=`) and without Copilot's built-in GitHub MCP servers. The model only sees the diff. Fixes may edit files, but shell commands are denied (`--deny-tool=shell`).
+- **Organization policy:** on Copilot Business and Enterprise, an admin must allow the Copilot CLI.
 
 ## Configuration
 
@@ -178,6 +202,7 @@ notify: true           # desktop notification for slow reviews (not in CI)
 notify_after: 20s
 secrets: block         # block | warn | off
 interactive: true      # fix / dismiss / push-anyway menu when blocked
+fix: auto              # who fixes: auto | claude-code | copilot | off
 pr_description: false  # draft a PR when pushing a new branch
 max_diff_bytes: 200000 # larger diffs drop whole files, with a warning
 ignore:                # replaces the defaults (lock files, minified files, vendor/)
