@@ -78,6 +78,10 @@ type Config struct {
 	// PRDescription drafts a pull request title and body when a new branch
 	// is pushed, in the same model call as the review.
 	PRDescription bool `yaml:"pr_description"`
+	// Cache reuses the review of an identical diff (same provider, model,
+	// rules and commits) for CacheTTL, so retrying a push costs nothing.
+	Cache    bool     `yaml:"cache"`
+	CacheTTL Duration `yaml:"cache_ttl"`
 }
 
 // Duration is a time.Duration that unmarshals from strings like "90s".
@@ -115,6 +119,8 @@ func Default() *Config {
 		Secrets:      "block",
 		Interactive:  true,
 		Fix:          "auto",
+		Cache:        true,
+		CacheTTL:     Duration{24 * time.Hour},
 		Ignore: []string{
 			"**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/go.sum",
 			"**/*.min.js", "**/*.min.css", "**/*.map", "vendor/**", "**/node_modules/**",
@@ -230,6 +236,9 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("fix must be auto, claude-code, copilot or off, got %q", c.Fix)
 	}
+	if c.CacheTTL.Duration < 0 {
+		return fmt.Errorf("cache_ttl must not be negative, got %s", c.CacheTTL.Duration)
+	}
 	switch c.OnError {
 	case "allow", "block":
 	default:
@@ -279,6 +288,13 @@ fix: auto
 # Draft a pull request title and description when pushing a new branch.
 # Adds a little time to the review; off by default.
 pr_description: false
+
+# Reuse the review of an identical diff (same provider, model, rules and
+# commits) instead of asking the model again, e.g. when a push is retried.
+# Dismissals still apply to cached reviews. Force a fresh review with
+# PRSCOUT_NO_CACHE=1 git push, or prscout review --no-cache.
+# cache: true
+# cache_ttl: 24h
 
 # Files to leave out of the review (glob patterns, ** matches across folders).
 # Setting this replaces the defaults (lock files, minified files, vendor/).

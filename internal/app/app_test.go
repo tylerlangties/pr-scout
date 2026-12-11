@@ -218,10 +218,17 @@ func TestInteractiveDismissThenPush(t *testing.T) {
 		t.Fatalf("exit %d, screen:\n%s", code, screen.String())
 	}
 
-	// The dismissal sticks: the same finding is hidden next time and the
-	// model is told about it.
+	// The dismissal sticks: pushing again reuses the cached review and
+	// still hides the finding.
 	code, out := runJSON(t, newApp(t, repo, func(c *config.Config) { c.FailOn = "high" }), false)
-	if code != ExitOK || out.Hidden != 1 {
+	if code != ExitOK || out.Hidden != 1 || !out.Cached {
+		t.Errorf("dismissal not remembered on a cached review: code=%d %+v", code, out)
+	}
+	// A fresh review hides it too, and the model is told about it.
+	a = newApp(t, repo, func(c *config.Config) { c.FailOn = "high" })
+	a.NoCache = true
+	code, out = runJSON(t, a, false)
+	if code != ExitOK || out.Hidden != 1 || out.Cached {
 		t.Errorf("dismissal not remembered: code=%d %+v", code, out)
 	}
 	if !strings.Contains(lastPrompt(t, repo), "Previously dismissed") {

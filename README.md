@@ -28,6 +28,7 @@ $ git push -u origin feature
 - **Reviews exactly what you push.** It reads the refs git sends to the hook, so a branch you've pushed before is compared with its remote tip, and a new branch with the default branch it will be merged into, like the PR diff.
 - **Works with any model.** It uses GitHub Copilot or Claude Code (your existing login, no API key), the Anthropic API, or anything that speaks the OpenAI API: OpenAI, Gemini, OpenRouter, Groq, Ollama, LM Studio, vLLM or llama.cpp.
 - **Shows what each review costs**: the model that answered, Copilot premium requests, and tokens.
+- **Doesn't pay twice for the same diff.** A retried push, or a push to a second remote, reuses the review of an identical diff instead of asking the model again.
 - **Fix it right there.** When a push is blocked you can have Claude or Copilot fix the findings, dismiss false positives, or push anyway, without leaving the terminal.
 - **Catches secrets before they leave your machine.** A local scan finds API keys, tokens and private keys in the lines you added, masks them before anything is sent to a model, and blocks the push.
 - **Learns your false positives.** Dismiss a finding once and it isn't raised again for the same code. A `prscout:ignore` comment silences a single line.
@@ -72,6 +73,9 @@ If someone clones a repo that uses the hook but doesn't have `prscout` installed
 | `PRSCOUT_PROVIDER=ollama git push` | The same, during a push |
 | `prscout review --pr` | Also drafts a PR title and description (compared with the default branch) |
 | `prscout dismissed` | Lists findings you dismissed (`--clear` forgets them) |
+| `prscout review --no-cache` | Reviews again even if this diff was reviewed before |
+| `PRSCOUT_NO_CACHE=1 git push` | The same, during a push |
+| `prscout cache` | Shows cached reviews (`--clear` removes them) |
 | `PRSCOUT_SKIP=1 git push` | Skips the review once (`git push --no-verify` also works) |
 | `prscout uninstall` | Removes the hook and restores any hook it replaced |
 
@@ -106,6 +110,20 @@ With `pr_description: true`, pushing a **new** branch also produces a PR title a
 gh pr create --title 'Add user email lookup to Store' --body-file .git/prscout/pr-user-lookup.md --base main
 ```
 
+### Review cache
+
+When the exact same diff is reviewed again with the same provider, model, rules and commit messages, pr-scout reuses the earlier answer instead of calling the model. This happens when a push fails after the review (network, auth, a rejected push), when you dismiss a finding and push again, or when you push the same commits to a second remote. On Copilot, each of those would otherwise cost another request.
+
+```
+♻ Reusing the review from 12m ago (gpt-6-luna · same diff, saved 1 premium request)
+  For a fresh review: PRSCOUT_NO_CACHE=1 git push
+```
+
+- A cached review is always labelled, and dismissals and `prscout:ignore` still apply to it. Changing `fail_on` or `secrets` doesn't trigger a new review, since they only decide what to do with the result.
+- Any change to the diff, such as after a fix, means a fresh review.
+- Models can miss things, and a cached review repeats whatever the first one missed. For a second opinion, a different model is usually better than asking the same one again: `prscout review --provider claude-code` reviews with another provider, and the cache doesn't get in the way because it is keyed by provider and model.
+- Reviews are kept in `.git/prscout/cache/` for `cache_ttl` (24 hours by default), at most 50 of them. Failed reviews are never cached. Turn it off with `cache: false`.
+
 ### JSON output
 
 `--json` writes one object to stdout. Progress and errors still go to stderr.
@@ -127,11 +145,12 @@ gh pr create --title 'Add user email lookup to Store' --body-file .git/prscout/p
   ],
   "blocking": 1,
   "hidden": 0,
-  "usage": {"model": "claude-sonnet-5-5", "input_tokens": 3120, "output_tokens": 640}
+  "usage": {"model": "claude-sonnet-5-5", "input_tokens": 3120, "output_tokens": 640},
+  "cached": false
 }
 ```
 
-`status` is `pass`, `blocked`, `error` (with an `error` field) or `skipped` (nothing to review). `hidden` counts findings dropped because they were dismissed or marked `prscout:ignore`. Secret-scan findings have `"source": "secret-scan"`, and `--pr` adds a `pr` object with `title` and `body`. For example, to list high-severity findings:
+`status` is `pass`, `blocked`, `error` (with an `error` field) or `skipped` (nothing to review). `hidden` counts findings dropped because they were dismissed or marked `prscout:ignore`. `cached` is `true` when the review was reused, with `cached_at` giving when it originally ran (and no `usage`, since nothing was spent). Secret-scan findings have `"source": "secret-scan"`, and `--pr` adds a `pr` object with `title` and `body`. For example, to list high-severity findings:
 
 ```sh
 prscout review --json | jq -r '.findings[] | select(.severity=="high") | "\(.file):\(.line) \(.title)"'
@@ -179,7 +198,7 @@ providers:
     model: <model name>   # optional; see below
 ```
 
-- **Cost:** each review is one Copilot request, and **[f]ix with Copilot** is another. Plans on usage-based billing are charged by tokens, so a bigger diff costs more. pr-scout prints what each review used, for example `(18s · gpt-6-luna · 1 premium request · 719 output tokens)`. To save requests, review on push only (the default), keep `max_diff_bytes` modest, and extend `ignore` to cover generated files.
+- **Cost:** each review is one Copilot request, and **[f]ix with Copilot** is another. Re-reviewing an identical diff is free: it comes from the [review cache](#review-cache). Plans on usage-based billing are charged by tokens, so a bigger diff costs more. pr-scout prints what each review used, for example `(18s · gpt-6-luna · 1 premium request · 719 output tokens)`. To save requests, review on push only (the default), keep `max_diff_bytes` modest, and extend `ignore` to cover generated files.
 - **Model:** without `model`, Copilot picks one for each request from those your plan allows, so review quality can vary from push to push. For consistent reviews, set a capable model your organization has enabled. If the model isn't available, Copilot's error is shown and the push continues (with `on_error: allow`).
 - **Safety:** reviews run with all tools turned off (`--available-tools=`) and without Copilot's built-in GitHub MCP servers. The model only sees the diff. Fixes may edit files, but shell commands are denied (`--deny-tool=shell`).
 - **Organization policy:** on Copilot Business and Enterprise, an admin must allow the Copilot CLI.
@@ -204,6 +223,8 @@ secrets: block         # block | warn | off
 interactive: true      # fix / dismiss / push-anyway menu when blocked
 fix: auto              # who fixes: auto | claude-code | copilot | off
 pr_description: false  # draft a PR when pushing a new branch
+cache: true            # reuse the review of an identical diff
+cache_ttl: 24h
 max_diff_bytes: 200000 # larger diffs drop whole files, with a warning
 ignore:                # replaces the defaults (lock files, minified files, vendor/)
   - "**/*.lock"
@@ -236,7 +257,7 @@ Then run `pre-commit install --hook-type pre-push`.
 1. Git runs the pre-push hook with the refs being pushed (`<local ref> <local sha> <remote ref> <remote sha>`).
 2. pr-scout works out the review range for each branch (`merge-base(remote, local)..local`) and skips tags, deletions and pushes with no new commits.
 3. It drops binary and ignored files, scans the added lines for secrets and masks any it finds, annotates the diff with line numbers, and trims it to `max_diff_bytes`.
-4. It sends the diff, the commit messages, your rules and your past dismissals to the provider and asks for JSON that matches a schema. Claude Code and the Anthropic API enforce the schema. For OpenAI-compatible models it is described in the prompt and the JSON is pulled out of the reply.
+4. If the same diff was reviewed recently with the same settings, it reuses that review. Otherwise it sends the diff, the commit messages, your rules and your past dismissals to the provider and asks for JSON that matches a schema. Claude Code and the Anthropic API enforce the schema. For OpenAI-compatible models it is described in the prompt and the JSON is pulled out of the reply.
 5. It drops findings you dismissed or marked `prscout:ignore`, adds the secret-scan findings, and prints them worst first.
 6. If anything blocks, it offers the fix / dismiss / push-anyway menu. Otherwise it exits non-zero to stop the push.
 

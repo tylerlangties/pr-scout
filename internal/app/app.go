@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tylerlangties/pr-scout/internal/cache"
 	"github.com/tylerlangties/pr-scout/internal/config"
 	"github.com/tylerlangties/pr-scout/internal/dismiss"
 	"github.com/tylerlangties/pr-scout/internal/git"
@@ -42,6 +43,8 @@ type App struct {
 	// JSON, when set, receives the outcome as JSON instead of the
 	// human-readable report.
 	JSON io.Writer
+	// NoCache forces a fresh review even if this diff was reviewed before.
+	NoCache bool
 }
 
 // Target is one range to review plus how to describe it.
@@ -78,7 +81,12 @@ type Outcome struct {
 	Hidden int           `json:"hidden"`
 	PR     *review.PR    `json:"pr,omitempty"`
 	Usage  *review.Usage `json:"usage,omitempty"`
-	Error  string        `json:"error,omitempty"`
+	// Cached is true when the review was reused from an earlier run on the
+	// same diff; CachedAt is when that review ran. Usage is then empty,
+	// since nothing was spent.
+	Cached   bool       `json:"cached"`
+	CachedAt *time.Time `json:"cached_at,omitempty"`
+	Error    string     `json:"error,omitempty"`
 }
 
 // Review reviews t and returns an exit code.
@@ -181,29 +189,50 @@ func (a *App) review(ctx context.Context, t Target, out *Outcome) int {
 	if store != nil {
 		hints = store.Hints(out.Files)
 	}
-	req := review.Request{
-		Prompt: review.Build(review.Input{
-			Diff:         diff,
-			Commits:      commits,
-			Rules:        cfg.Rules,
-			DroppedFiles: dropped,
-			JSONInPrompt: p.WantsSchemaInPrompt(),
-			Dismissed:    hints,
-			WantPR:       t.WantPR,
-			Redacted:     len(secretFindings) > 0,
-		}),
-		Schema: review.SchemaFor(t.WantPR),
+	input := review.Input{
+		Diff:         diff,
+		Commits:      commits,
+		Rules:        cfg.Rules,
+		DroppedFiles: dropped,
+		JSONInPrompt: p.WantsSchemaInPrompt(),
+		Dismissed:    hints,
+		WantPR:       t.WantPR,
+		Redacted:     len(secretFindings) > 0,
+	}
+	req := review.Request{Prompt: review.Build(input), Schema: review.SchemaFor(t.WantPR)}
+
+	rc, key := a.openCache(ctx, pcfg, input, req.Schema)
+	var hit *cache.Entry
+	if rc != nil {
+		hit, _ = rc.Get(key)
 	}
 
-	rctx, cancel := context.WithTimeout(ctx, cfg.Timeout.Duration)
-	defer cancel()
 	start := time.Now()
-	stop := func() {}
-	if a.JSON == nil {
-		stop = a.UI.Spin("Reviewing")
+	var res *review.Result
+	if hit != nil {
+		res = hit.Result
+		out.Cached, out.CachedAt = true, &hit.At
+		if a.JSON == nil {
+			a.cacheHitMessage(hit)
+		}
+		res.Usage = nil // this run spent nothing
+	} else {
+		rctx, cancel := context.WithTimeout(ctx, cfg.Timeout.Duration)
+		defer cancel()
+		stop := func() {}
+		if a.JSON == nil {
+			stop = a.UI.Spin("Reviewing")
+		}
+		res, err = p.Review(rctx, req)
+		stop()
+		if err == nil && rc != nil {
+			// Store the raw result: dismissals and ignore markers are
+			// applied below on every run, cached or not.
+			if perr := rc.Put(key, name, res); perr != nil {
+				a.UI.Warn("could not cache the review: %v", perr)
+			}
+		}
 	}
-	res, err := p.Review(rctx, req)
-	stop()
 	elapsed := time.Since(start)
 	out.ElapsedMS = elapsed.Milliseconds()
 	if err != nil {
